@@ -86,7 +86,41 @@ func (s *Server) discoverOnce() {
 		}
 	}
 
+	if s.cfg.DiscoveryRouterURL != "" {
+		remote, err := s.routerNeighbors()
+		if err != nil {
+			log.Printf("discovery: router: %v", err)
+		} else {
+			s.removeReassignedAddresses(remote)
+			for owner, ips := range remote {
+				for ip := range ips {
+					for mac := range found {
+						if mac != owner {
+							delete(found[mac], ip)
+						}
+					}
+				}
+			}
+			for mac, ips := range remote {
+				if localMACs[mac] {
+					continue
+				}
+				if found[mac] == nil {
+					found[mac] = make(map[string]bool)
+				}
+				for ip := range ips {
+					if !localIPs[ip] {
+						found[mac][ip] = true
+					}
+				}
+			}
+		}
+	}
+
 	for mac, ipset := range found {
+		if len(ipset) == 0 {
+			continue
+		}
 		var v4s, v6s []string
 		for ip := range ipset {
 			if strings.Contains(ip, ".") {

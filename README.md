@@ -407,3 +407,13 @@ wlt Web UI :8080
 wlt 通过 netlink 订阅 nftables 变更与网卡变更，任何导致 wlt 表偏离期望状态的操作（`nft flush ruleset` 后重新 `nft -f /etc/nftables.conf`、手动删除规则/元素、`flush set`、LAN 网桥被删除重建等）都会在约 0.3 秒内被修复，且**会从状态文件恢复所有设备 MAC**。修复以单个原子事务提交；没有偏差时不做任何写入。另有每分钟一次的兜底检查。
 - `chain_priority: -150` 早于 conntrack（优先级 -100），适合大多数场景。如与其他防火墙规则冲突可调整。
 - 状态文件中保存的 IPv4/IPv6 列表仅用于 Web UI 展示，nftables 规则只依赖 MAC，因此 IP 地址变化不影响流量标记。
+
+### Gateway discovery for a sidecar deployment
+
+When the gateway sees LAN devices that are absent from the sidecar's ARP/NDP table,
+set `discovery_router_url` to a trusted LAN HTTP feed. Each line is `MAC IP` (one
+IPv4 or IPv6 address per line). The gateway should publish valid DHCP leases and
+usable neighbor entries using an atomic rename, and restrict reads to the sidecar.
+The feed adds devices with `default_policy`, preserves existing policies, and
+removes an old MAC's address when the gateway reports reassignment. Discovery is
+passive and does not scan hosts. Fetch failures retain saved devices and policies.

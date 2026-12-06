@@ -38,6 +38,7 @@ type Config struct {
 	TrafficWG4CIDRs          []string `json:"traffic_wg4_cidrs"`
 	TrafficWG6CIDRs          []string `json:"traffic_wg6_cidrs"`
 	TrafficAccountTable      string   `json:"traffic_account_table"`
+	DiscoveryRouterURL       string   `json:"discovery_router_url"`
 	DiscoveryIntervalSeconds int      `json:"discovery_interval_seconds"`
 }
 
