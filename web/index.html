@@ -330,6 +330,14 @@ footer { text-align: center; color: var(--muted); font-size: 12px; margin-top: 2
   .skeleton { animation: none; }
   .pol.busy::after { animation: none; border: 0; background: var(--accent); opacity: .6; }
 }
+.egress { margin-top:18px; padding-top:14px; border-top:1px solid var(--glass-hairline); }
+.egress-tiles { grid-template-columns:repeat(auto-fit,minmax(125px,1fr)); }
+.egress input[type=date] { max-width:170px; }
+.egress-history { margin-top:12px; } .egress-history summary { cursor:pointer; color:var(--text-2); }
+.egress-scroll { overflow-x:auto; } .egress table { width:100%; border-collapse:collapse; font-size:12px; }
+.egress th,.egress td { padding:9px 8px; white-space:nowrap; text-align:right; border-bottom:1px solid var(--glass-hairline); }
+.egress th:first-child { text-align:left; } .presence-online { color:#15803d; } .presence-offline { color:var(--muted); }
+.presence-unknown { color:var(--warn); }
 </style>
 </head>
 <body>
@@ -424,6 +432,10 @@ const I18N = {
 };
 const LANGS = [['zh', '中', '中文'], ['en', 'EN', 'English'], ['ja', '日', '日本語']];
 const THEMES = ['auto', 'light', 'dark'];
+Object.assign(I18N.zh,{"egress": "每日出口", "campus": "校园网出口", "unknown": "未分类", "online": "在线", "offline": "离线", "presenceUnknown": "状态未知", "egressDate": "统计日期", "egressHistory": "每日明细（近 90 天）", "egressSince": "分类统计始于", "egressUnits": "代理/校园网按应用字节，WG/路由器直连按 IP 字节计量，与链路总量可能有差异。", "egressPending": "出口统计尚未开始", "eventsUnavailable": "sing-box 出口采集暂不可用，已有记录保留。", "directUnavailable": "路由器直连采集暂不可用。", "presenceNote": "在线依据近期流量或邻居可达记录；租约存在不代表在线。"});
+Object.assign(I18N.en,{"egress": "Daily egress", "campus": "Campus exit", "unknown": "Unclassified", "online": "Online", "offline": "Offline", "presenceUnknown": "Unknown", "egressDate": "Date", "egressHistory": "Daily history (90 days)", "egressSince": "Accounting started", "egressUnits": "Proxy/campus: application bytes. WG/router direct: IP bytes; figures can differ from link totals.", "egressPending": "No egress history yet", "eventsUnavailable": "sing-box collection unavailable; saved records are retained.", "directUnavailable": "Router direct collection unavailable.", "presenceNote": "Presence uses recent traffic or reachable neighbors; a lease alone is not online evidence."});
+Object.assign(I18N.ja,{"egress": "日別出口", "campus": "学内出口", "unknown": "未分類", "online": "オンライン", "offline": "オフライン", "presenceUnknown": "状態不明", "egressDate": "日付", "egressHistory": "日別履歴（90日）", "egressSince": "計測開始", "egressUnits": "プロキシ/学内はアプリのバイト、WG/直接はIPバイトで計測します。", "egressPending": "出口履歴はまだありません", "eventsUnavailable": "sing-box の計測は一時停止中です。履歴は保持します。", "directUnavailable": "ルーターの直接通信を取得できません。", "presenceNote": "最近の通信または隣接テーブルで判定します。リースだけではオンラインではありません。"});
+
 const ICONS = {
   copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>',
   check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5L20 7"/></svg>',
@@ -435,7 +447,7 @@ const ICONS = {
 
 const S = {
   lang: 'zh', theme: 'auto', device: null, loadErr: '', policies: [], features: {},
-  traffic: null, trafficStale: false, chartPick: {}, switching: '', resetConns: true,
+  egress: {}, egressDates: {}, traffic: null, trafficStale: false, chartPick: {}, switching: '', resetConns: true,
   admin: {
     psk: '', open: false, unlocking: false, tab: 'devices', devices: null, trafficAvail: true,
     pinned: {}, q: '', rank: null, rankWin: 'today', rankSeq: 0, expanded: '', detail: {}, busy: '',
@@ -586,9 +598,25 @@ function chartBlock(key, series) {
     `<div class="legend"><span><i class="dot down" aria-hidden="true"></i>${esc(t('download'))}</span><span><i class="dot up" aria-hidden="true"></i>${esc(t('upload'))}</span><span>${esc(t('last14'))}</span>${pick}</div></div>`;
 }
 
+function egressBody(data, key) {
+  if (!data) return `<div class="sub">${esc(t('egressPending'))}</div>`;
+  if (!data.available) return `<div class="banner warn">${esc(t('trafficDown'))}</div>`;
+  const days = data.days || [], keys = ['singbox', 'direct', 'wg', 'campus', 'unknown'];
+  if (!days.length) return `<div class="sub">${esc(t('egressPending'))}</div>`;
+  const selected = days.find(d => d.date === S.egressDates[key]) || days[days.length - 1];
+  const tile = k => { const n = selected.categories[k] || {}; return `<div class="tile nest"><div class="k">${esc(t(k))}</div><div class="v">${bytes(n.total || 0)}</div><div class="ud"><span>↓ ${bytes(n.download || 0)}</span><span>↑ ${bytes(n.upload || 0)}</span></div></div>`; };
+  return `<section class="egress"><div class="row"><b>${esc(t('egress'))}</b><label>${esc(t('egressDate'))} <input class="input" type="date" data-act="egress-date" data-key="${esc(key)}" min="${esc(days[0].date)}" max="${esc(days[days.length - 1].date)}" value="${esc(selected.date)}"></label></div>
+    ${!data.events_available ? `<div class="banner warn">${esc(t('eventsUnavailable'))}</div>` : ''}
+    ${!data.direct_available ? `<div class="sub">${esc(t('directUnavailable'))}</div>` : ''}
+    <div class="tiles egress-tiles">${keys.map(tile).join('')}</div>
+    <div class="sub">${esc(t('egressSince'))} ${esc(new Date(data.started_at).toLocaleString(S.lang, {timeZone:'Asia/Shanghai', hour12:false}))} · Asia/Shanghai</div>
+    <div class="sub">${esc(t('egressUnits'))}</div>
+    <details class="egress-history"><summary>${esc(t('egressHistory'))}</summary><div class="egress-scroll"><table><thead><tr><th>${esc(t('egressDate'))}</th>${keys.map(k => `<th>${esc(t(k))}</th>`).join('')}</tr></thead><tbody>${days.slice().reverse().map(d => `<tr><th>${esc(d.date)}</th>${keys.map(k => `<td>${bytes((d.categories[k] || {}).total || 0)}</td>`).join('')}</tr>`).join('')}</tbody></table></div></details></section>`;
+}
+
 function trafficBody(tr, key, compact) {
-  if (!tr) return `<div class="skeleton"></div><div class="skeleton" style="width:70%"></div>`;
-  if (!tr.available) return `<div class="empty">${esc(t('trafficDown'))}</div>`;
+  if (!tr) return `<div class="skeleton"></div><div class="skeleton" style="width:70%"></div>` + egressBody(S.egress[key], key);
+  if (!tr.available) return `<div class="empty">${esc(t('trafficDown'))}</div>` + egressBody(S.egress[key], key);
   const tile = (k, w, extra) => `<div class="tile nest"><div class="k">${esc(t(k))}</div><div class="v">${bytes(w.total)}</div>` +
     `<div class="ud"><span>↓ ${bytes(w.download)}</span><span>↑ ${bytes(w.upload)}</span></div>${extra || ''}</div>`;
   const lv = (key === 'self' && S.selfLive) || tr.live || {};
@@ -599,7 +627,7 @@ function trafficBody(tr, key, compact) {
        <div class="speed nest"><div class="k"><i class="dot up" aria-hidden="true"></i>${esc(t('upload'))} · ${esc(t('now'))}</div><div class="v" data-live="up">${rate(lv.upload_bps)}</div></div>
      </div>`) +
     `<div class="tiles">${tile('today', tr.today)}${tile('yesterday', tr.yesterday)}${tile('week', tr.week)}${tile('month', tr.month, prev)}</div>` +
-    (tr.categories ? `<div class="sub" style="margin-top:8px">${esc(t('today'))}</div><div class="tiles cats">${tile('singbox', tr.categories.singbox)}${tile('direct', tr.categories.direct)}${tile('wg', tr.categories.wg)}</div>` : '') +
+    egressBody(S.egress[key], key) +
     chartBlock(key, tr.series);
 }
 
@@ -668,7 +696,7 @@ function deviceRow(d, u, max, rank, trafficOn) {
   const seen = d.last_seen !== undefined ? `<span>${esc(t('lastSeen'))} ${esc(ago(d.last_seen))}</span>` : '';
   return `<div class="dev${open ? ' open' : ''}">
     <div class="who">${d.name ? `<div class="name">${esc(d.name)}</div>` : ''}<div class="ipline">${d.ip ? copyVal(d.ip, 'ip') : copyVal(d.mac, 'ip')}${me ? `<span class="me-tag">${esc(t('me'))}</span>` : ''}</div>
-      <div class="meta">${d.ip ? `<span class="macline">${copyVal(d.mac)}</span>` : ''}${seen}${live}</div></div>
+      <div class="meta"><span class="badge presence-${esc(d.presence || 'unknown')}">${esc(t(d.presence === 'online' ? 'online' : d.presence === 'offline' ? 'offline' : 'presenceUnknown'))}</span>${d.ip ? `<span class="macline">${copyVal(d.mac)}</span>` : ''}${seen}${live}</div></div>
     ${devicePolicySelect(d)}
     <div class="usage">${rank ? `<span class="rank">${rank}</span>` : ''}${trafficOn ? `<div class="bar" aria-hidden="true"><i class="d" style="width:${max ? u.down / max * 100 : 0}%"></i><i class="u" style="width:${max ? u.up / max * 100 : 0}%"></i></div>
       <span>${u.label}</span>` : ''}${trafficOn && d.ip ? `<button type="button" class="link" data-act="expand" data-mac="${esc(d.mac)}" data-ip="${esc(d.ip)}" aria-expanded="${open}" aria-label="${esc(t('detailsOf', { d: d.ip }))}">${esc(open ? t('hide') : t('details'))}</button>` : ''}</div>
@@ -718,8 +746,10 @@ function renderAdminList() {
       if (q && looksLikeIP(q) && !all.some(d => d.ip === q || (d.ipv4s || []).includes(q) || (d.ipv6s || []).includes(q))) {
         html += `<div class="lookup"><span>${esc(t('noMatch'))}</span><button type="button" class="btn" data-act="lookup" data-ip="${esc(q)}">${esc(t('lookupOnRouter', { ip: q }))}</button></div>`;
       }
-      html += `<div class="sub" style="margin-top:8px">${esc(t('resetNote'))}</div>`;
+      html += `<div class="sub" style="margin-top:8px">${esc(t('presenceNote'))}<br>${esc(t('resetNote'))}</div>`;
     }
+  } else if (A.tab === 'egress') {
+    html = egressBody(S.egress.network, 'network');
   } else {
     const r = A.rank;
     const max = r && r.length ? r[0].total : 0;
@@ -754,12 +784,12 @@ function renderAdmin() {
   if (el.dataset.shell !== shellKey) {
     el.dataset.shell = shellKey;
     const tab = (id, label) => `<button type="button" role="tab" id="tab-${id}" aria-controls="admin-list" data-act="tab" data-tab="${id}" aria-selected="${A.tab === id}" tabindex="${A.tab === id ? 0 : -1}">${esc(t(label))}</button>`;
-    const tabs = `<div class="tabs" role="tablist">${tab('devices', 'devices')}${S.features.traffic_enabled ? tab('ranking', 'ranking') : ''}</div>`;
+    const tabs = `<div class="tabs" role="tablist">${tab('devices', 'devices')}${S.features.traffic_enabled ? tab('ranking', 'ranking') + tab('egress', 'egress') : ''}</div>`;
     let controls;
     if (A.tab === 'devices') {
       controls = `<div class="row"><div class="searchbox"><input class="input" type="search" data-act="search" value="${esc(A.q)}" placeholder="${esc(t('search'))}" aria-label="${esc(t('search'))}" autocomplete="off" autocapitalize="off" spellcheck="false">
         <button type="button" class="copy clear" data-act="clear-search" aria-label="${esc(t('clear'))}" title="${esc(t('clear'))}" ${A.q ? '' : 'hidden'}>${ICONS.x}</button></div></div>`;
-    } else {
+    } else if (A.tab === 'egress') { controls = ''; } else {
       const wins = [['today', 'today'], ['yesterday', 'yesterday'], ['7days', 'week'], ['30days', 'd30'], ['month', 'month'], ['lastmonth', 'lastmonth']];
       controls = `<div class="row"><select class="input" data-act="rank-win" aria-label="${esc(t('windowLabel'))}" style="flex:0 0 auto">${wins.map(([v, k]) => `<option value="${v}" ${A.rankWin === v ? 'selected' : ''}>${esc(t(k))}</option>`).join('')}</select></div>`;
     }
@@ -818,6 +848,7 @@ async function refreshDevice() {
 async function loadTraffic() {
   if (!S.features.traffic_enabled || !known()) return;
   try {
+    api('/api/egress').then(eg => { S.egress.self=eg; renderTraffic(); }).catch(() => { S.egress.self={available:false}; renderTraffic(); });
     const tr = await api('/api/traffic');
     // Keep the last good numbers when the backend hiccups; just mark them stale.
     if (tr.available || !S.traffic || !S.traffic.available) { S.traffic = tr; S.trafficStale = false; } else S.trafficStale = true;
@@ -840,6 +871,11 @@ async function loadDevices() {
   renderAdminList();
 }
 
+async function loadNetworkEgress() {
+  try { const data = await adminApi('/api/admin/egress'); if(!S.admin.open)return; S.egress.network = data; } catch(e) { if(e.status===401)return adminFail(); S.egress.network={available:false}; }
+  renderAdminList();
+}
+
 async function loadRank() {
   const seq = ++S.admin.rankSeq, win = S.admin.rankWin;
   try {
@@ -853,6 +889,7 @@ async function loadRank() {
 }
 
 async function loadDetail(mac, ip) {
+  adminApi('/api/admin/egress?ip=' + encodeURIComponent(ip)).then(eg => { if(!S.admin.open)return; S.egress[mac]=eg; renderAdminList(); }).catch(() => {});
   try { S.admin.detail[mac] = await adminApi('/api/admin/traffic?ip=' + encodeURIComponent(ip)); }
   catch (e) {
     if (e.status === 401) return adminFail();
@@ -862,6 +899,7 @@ async function loadDetail(mac, ip) {
 }
 
 function adminFail(silent) {
+  S.egress = {self:S.egress.self};
   Object.assign(S.admin, { open: false, unlocking: false, psk: '', devices: null, rank: null, pinned: {}, live: null });
   store('wlt-psk');
   if (!silent) toast(t('badPsk'), true);
@@ -949,7 +987,7 @@ document.addEventListener('click', async e => {
   else if (a === 'retry') loadSelf();
   else if (a === 'self-policy') setSelfPolicy(el.dataset.p);
   else if (a === 'tab') selectTab(el.dataset.tab, false);
-  else if (a === 'lock') { Object.assign(S.admin, { open: false, psk: '', devices: null, rank: null, pinned: {}, live: null }); store('wlt-psk'); renderAll(); }
+  else if (a === 'lock') { S.egress = {self:S.egress.self}; Object.assign(S.admin, { open: false, psk: '', devices: null, rank: null, pinned: {}, live: null }); store('wlt-psk'); renderAll(); }
   else if (a === 'lookup') lookupIP(el.dataset.ip);
   else if (a === 'pick') pickBar(el);
   else if (a === 'clear-search') { S.admin.q = ''; const s = document.querySelector('[data-act=search]'); if (s) { s.value = ''; s.focus(); } el.hidden = true; renderAdminList(); }
@@ -974,7 +1012,7 @@ function selectTab(tab, fromKey) {
   renderAdmin();
   const b = document.getElementById('tab-' + tab);
   if (b && fromKey) b.focus();
-  if (tab === 'ranking') loadRank(); else loadDevices();
+  if (tab === 'ranking') loadRank(); else if (tab === 'egress') loadNetworkEgress(); else loadDevices();
 }
 document.addEventListener('keydown', e => {
   const el = e.target;
@@ -994,7 +1032,8 @@ document.addEventListener('keydown', e => {
 });
 document.addEventListener('change', e => {
   const a = e.target.dataset && e.target.dataset.act;
-  if (a === 'reset-conns') S.resetConns = e.target.checked;
+  if (a === 'egress-date') { S.egressDates[e.target.dataset.key] = e.target.value; if(e.target.dataset.key==='self')renderTraffic();else renderAdminList(); }
+  else if (a === 'reset-conns') S.resetConns = e.target.checked;
   else if (a === 'admin-policy') setAdminPolicy(e.target);
   else if (a === 'rank-win') { S.admin.rankWin = e.target.value; S.admin.rank = null; renderAdminList(); loadRank(); }
 });
@@ -1044,7 +1083,7 @@ function tick() {
   if (!S.admin.open) return;
   if (S.admin.tab === 'devices') {
     if (!S.admin.busy) loadDevices();
-  } else loadRank();
+  } else if (S.admin.tab === 'egress') loadNetworkEgress(); else loadRank();
   if (S.admin.expanded) {
     const d = adminDevices().find(d => d.mac === S.admin.expanded) || (S.admin.rank || []).find(d => d.mac === S.admin.expanded);
     if (d && d.ip) loadDetail(d.mac, d.ip);

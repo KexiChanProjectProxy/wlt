@@ -84,6 +84,7 @@ func run() error {
 	aggCtx, aggCancel := context.WithCancel(context.Background())
 	defer aggCancel()
 	agg := NewTrafficAgg(cfg, state)
+	agg.presence = srv.presence
 	go agg.Start(aggCtx)
 
 	httpSrv := &http.Server{

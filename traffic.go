@@ -32,17 +32,20 @@ type liveRate struct {
 }
 
 type trafficResponse struct {
-	Available  bool                          `json:"available"`
-	Error      string                        `json:"error,omitempty"`
-	Today      trafficWindowStats            `json:"today"`
-	Yesterday  trafficWindowStats            `json:"yesterday"`
-	Week       trafficWindowStats            `json:"week"`
-	Month      trafficWindowStats            `json:"month"`
-	LastMonth  trafficWindowStats            `json:"last_month"`
-	Series     []trafficDay                  `json:"series"`
-	Live       liveRate                      `json:"live"`
-	Categories map[string]trafficWindowStats `json:"categories,omitempty"`
-	Timezone   string                        `json:"timezone,omitempty"`
+	EgressSeries          []egressDaily                 `json:"egress_series,omitempty"`
+	EgressStartedAt       time.Time                     `json:"egress_started_at,omitempty"`
+	EgressEventsAvailable bool                          `json:"egress_events_available"`
+	Available             bool                          `json:"available"`
+	Error                 string                        `json:"error,omitempty"`
+	Today                 trafficWindowStats            `json:"today"`
+	Yesterday             trafficWindowStats            `json:"yesterday"`
+	Week                  trafficWindowStats            `json:"week"`
+	Month                 trafficWindowStats            `json:"month"`
+	LastMonth             trafficWindowStats            `json:"last_month"`
+	Series                []trafficDay                  `json:"series"`
+	Live                  liveRate                      `json:"live"`
+	Categories            map[string]trafficWindowStats `json:"categories,omitempty"`
+	Timezone              string                        `json:"timezone,omitempty"`
 }
 
 func (s *Server) trafficGet(ctx context.Context, path string, q url.Values, out any) error {
@@ -82,10 +85,13 @@ func (w apiWindow) stats() trafficWindowStats {
 func (s *Server) fetchDeviceTraffic(ctx context.Context, mac string) trafficResponse {
 	out := trafficResponse{Series: []trafficDay{}}
 	var sum struct {
-		Timezone   string                        `json:"timezone"`
-		Windows    map[string]apiWindow          `json:"windows"`
-		Categories map[string]trafficWindowStats `json:"categories"`
-		Live       *struct {
+		EgressSeries          []egressDaily                 `json:"egress_series"`
+		EgressStartedAt       time.Time                     `json:"egress_started_at"`
+		EgressEventsAvailable bool                          `json:"egress_events_available"`
+		Timezone              string                        `json:"timezone"`
+		Windows               map[string]apiWindow          `json:"windows"`
+		Categories            map[string]trafficWindowStats `json:"categories"`
+		Live                  *struct {
 			UploadBps   uint64 `json:"upload_bps"`
 			DownloadBps uint64 `json:"download_bps"`
 		} `json:"live"`
@@ -94,6 +100,9 @@ func (s *Server) fetchDeviceTraffic(ctx context.Context, mac string) trafficResp
 		out.Error = err.Error()
 		return out
 	}
+	out.EgressSeries = sum.EgressSeries
+	out.EgressStartedAt = sum.EgressStartedAt
+	out.EgressEventsAvailable = sum.EgressEventsAvailable
 	out.Available = true
 	out.Timezone = sum.Timezone
 	out.Categories = sum.Categories
@@ -332,6 +341,7 @@ func (s *Server) handleAdminTopKTraffic(w http.ResponseWriter, r *http.Request) 
 }
 
 type adminDeviceEntry struct {
+	devicePresence
 	MAC         string    `json:"mac"`
 	IP          string    `json:"ip"`
 	Name        string    `json:"name,omitempty"`
@@ -384,7 +394,8 @@ func (s *Server) handleAdminDevices(w http.ResponseWriter, r *http.Request) {
 			MAC: d.MAC, IP: primaryIP(d), Name: lookupDeviceName(primaryIP(d)),
 			IPv4s: nonNilStrings(d.IPv4s), IPv6s: nonNilStrings(d.IPv6s),
 			Policy: d.Policy, LastSeen: d.LastSeen,
-			Today: t.TotalBytes, TodayUp: t.UploadBytes, TodayDown: t.DownloadBytes,
+			devicePresence: s.presence.status(d.MAC, time.Now()),
+			Today:          t.TotalBytes, TodayUp: t.UploadBytes, TodayDown: t.DownloadBytes,
 			UploadBps: live[d.MAC].UploadBps, DownloadBps: live[d.MAC].DownloadBps,
 		})
 	}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -34,9 +35,16 @@ type aggCacheEntry struct {
 }
 
 type trafficAgg struct {
-	cfg   *Config
-	state *State
-	nft   string
+	sourceMACLookup func(net.IP) (net.HardwareAddr, error)
+	cfg             *Config
+	history         *egressHistory
+	presence        *presenceTracker
+	eventsOK        bool
+	eventsError     string
+	directOffsets   map[string]uint64
+	directLast      time.Time
+	state           *State
+	nft             string
 
 	mu           sync.Mutex
 	date         string
@@ -63,7 +71,9 @@ func todayCST() string {
 
 func NewTrafficAgg(cfg *Config, st *State) *trafficAgg {
 	return &trafficAgg{
-		cfg:        cfg,
+		cfg:             cfg,
+		sourceMACLookup: lookupMAC,
+		history:         newEgressHistory(time.Now()), presence: newPresenceTracker(), directOffsets: map[string]uint64{},
 		state:      st,
 		nft:        findNFT(),
 		date:       todayCST(),
@@ -93,10 +103,13 @@ func findNFT() string {
 }
 
 type aggPersist struct {
-	Date    string                `json:"date"`
-	Singbox map[string]aggCounter `json:"singbox"`
-	WG      map[string]aggCounter `json:"wg"`
-	Router  map[string]aggCounter `json:"router"`
+	History       *egressHistory        `json:"egress_history,omitempty"`
+	LastWG        map[string]uint64     `json:"last_wg,omitempty"`
+	DirectOffsets map[string]uint64     `json:"direct_offsets,omitempty"`
+	Date          string                `json:"date"`
+	Singbox       map[string]aggCounter `json:"singbox"`
+	WG            map[string]aggCounter `json:"wg"`
+	Router        map[string]aggCounter `json:"router"`
 }
 
 func (a *trafficAgg) load() {
@@ -105,11 +118,24 @@ func (a *trafficAgg) load() {
 		return
 	}
 	var p aggPersist
-	if json.Unmarshal(b, &p) != nil || p.Date != todayCST() {
+	if json.Unmarshal(b, &p) != nil {
 		return
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if p.History != nil {
+		a.history = p.History
+		a.history.prune(time.Now())
+	}
+	if p.LastWG != nil {
+		a.lastWG = p.LastWG
+	}
+	if p.DirectOffsets != nil {
+		a.directOffsets = p.DirectOffsets
+	}
+	if p.Date != todayCST() {
+		return
+	}
 	for mac, c := range p.Singbox {
 		a.singbox[mac] = &aggCounter{Up: c.Up, Down: c.Down}
 	}
@@ -123,7 +149,8 @@ func (a *trafficAgg) load() {
 
 func (a *trafficAgg) save() {
 	a.mu.Lock()
-	p := aggPersist{Date: a.date, Singbox: map[string]aggCounter{}, WG: map[string]aggCounter{}, Router: map[string]aggCounter{}}
+	a.history.prune(time.Now())
+	p := aggPersist{History: a.history, LastWG: a.lastWG, DirectOffsets: a.directOffsets, Date: a.date, Singbox: map[string]aggCounter{}, WG: map[string]aggCounter{}, Router: map[string]aggCounter{}}
 	for mac, c := range a.singbox {
 		p.Singbox[mac] = *c
 	}
@@ -133,17 +160,16 @@ func (a *trafficAgg) save() {
 	for mac, c := range a.router {
 		p.Router[mac] = *c
 	}
-	a.mu.Unlock()
-
-	if err := os.MkdirAll(filepath.Dir(a.cfg.TrafficStatePath), 0755); err != nil {
-		return
-	}
 	b, err := json.Marshal(p)
+	a.mu.Unlock()
 	if err != nil {
 		return
 	}
+	if err := os.MkdirAll(filepath.Dir(a.cfg.TrafficStatePath), 0750); err != nil {
+		return
+	}
 	tmp := a.cfg.TrafficStatePath + ".tmp"
-	if err := os.WriteFile(tmp, b, 0644); err != nil {
+	if err := os.WriteFile(tmp, b, 0600); err != nil {
 		return
 	}
 	_ = os.Rename(tmp, a.cfg.TrafficStatePath)
@@ -158,8 +184,6 @@ func (a *trafficAgg) resetLocked() {
 	a.singbox = map[string]*aggCounter{}
 	a.wg = map[string]*aggCounter{}
 	a.router = map[string]*aggCounter{}
-	a.lastWG = map[string]uint64{}
-	a.connLast = map[string][2]uint64{}
 }
 
 func aggAdd(m map[string]*aggCounter, mac, dir string, v uint64) {
@@ -215,6 +239,9 @@ func (a *trafficAgg) refreshDevices() {
 }
 
 func (a *trafficAgg) pollClash() {
+	if a.cfg.TrafficEventsURL != "" {
+		return
+	}
 	var data struct {
 		Connections []struct {
 			ID       string `json:"id"`
@@ -317,7 +344,10 @@ func (a *trafficAgg) pollWG() {
 	defer a.mu.Unlock()
 	a.resetLocked()
 	for comment, value := range current {
-		old := a.lastWG[comment]
+		old, seenCounter := a.lastWG[comment]
+		if !seenCounter {
+			continue
+		}
 		delta := uint64(0)
 		if value >= old {
 			delta = value - old
@@ -326,6 +356,17 @@ func (a *trafficAgg) pollWG() {
 		}
 		if delta == 0 {
 			continue
+		}
+		parts := strings.SplitN(comment, ":", 2)
+		if len(parts) == 2 && len(a.mac2ips[parts[1]]) > 0 {
+			up, down := uint64(0), uint64(0)
+			if strings.HasPrefix(parts[0], "up") {
+				up = delta
+			} else {
+				down = delta
+			}
+			a.history.add(parts[1], "wg", up, down, time.Now())
+			a.presence.observeActivity(parts[1], time.Now())
 		}
 		switch {
 		case strings.HasPrefix(comment, "up6:"):
@@ -387,15 +428,29 @@ func (a *trafficAgg) rebuildWGTable() {
 	}
 	b.WriteString(" }\n}\n")
 
-	_ = exec.Command(a.nft, "delete", "table", "inet", table).Run()
+	a.pollWG()
+	bstr := b.String()
+	if exec.Command(a.nft, "list", "table", "inet", table).Run() == nil {
+		bstr = "delete table inet " + table + "\n" + bstr
+	}
 	cmd := exec.Command(a.nft, "-f", "-")
-	cmd.Stdin = strings.NewReader(b.String())
+	cmd.Stdin = strings.NewReader(bstr)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		log.Printf("traffic: install %s counters: %v: %s", table, err, strings.TrimSpace(string(out)))
 		return
 	}
 	a.mu.Lock()
 	a.lastWG = map[string]uint64{}
+	for mac, ips := range mac2ips {
+		for _, ip := range ips {
+			suffix := ""
+			if strings.Contains(ip, ":") {
+				suffix = "6"
+			}
+			a.lastWG["up"+suffix+":"+mac] = 0
+			a.lastWG["down"+suffix+":"+mac] = 0
+		}
+	}
 	a.mu.Unlock()
 }
 
@@ -410,9 +465,10 @@ func (a *trafficAgg) pollRouter() {
 	var lv struct {
 		IntervalSeconds float64 `json:"interval_seconds"`
 		Devices         []struct {
-			MAC         string `json:"mac"`
-			UploadBps   uint64 `json:"upload_bps"`
-			DownloadBps uint64 `json:"download_bps"`
+			MAC          string `json:"mac"`
+			UploadBps    uint64 `json:"upload_bps"`
+			DownloadBps  uint64 `json:"download_bps"`
+			LastActivity int64  `json:"last_activity"`
 		} `json:"devices"`
 	}
 	liveOK := a.getJSON(a.cfg.TrafficRouterURL+"/api/v1/live", &lv) == nil
@@ -434,6 +490,9 @@ func (a *trafficAgg) pollRouter() {
 	if liveOK {
 		next := make(map[string]liveRate, len(lv.Devices))
 		for _, d := range lv.Devices {
+			if d.LastActivity > 0 {
+				a.presence.observeActivity(strings.ToLower(d.MAC), time.Unix(d.LastActivity, 0))
+			}
 			mac := strings.ToLower(d.MAC)
 			if mac != "" {
 				next[mac] = liveRate{UploadBps: d.UploadBps, DownloadBps: d.DownloadBps}
@@ -464,29 +523,22 @@ func (a *trafficAgg) getJSON(u string, out any) error {
 
 func (a *trafficAgg) categories(mac string) map[string]trafficWindowStats {
 	a.mu.Lock()
-	r := aggCounter{}
-	if c := a.router[mac]; c != nil {
-		r = *c
+	defer a.mu.Unlock()
+	series := a.history.series(mac, time.Now())
+	if len(series) > 0 {
+		return series[len(series)-1].Categories
 	}
-	s := aggCounter{}
-	if c := a.singbox[mac]; c != nil {
-		s = *c
-	}
-	w := aggCounter{}
-	if c := a.wg[mac]; c != nil {
-		w = *c
-	}
-	a.mu.Unlock()
+	return map[string]trafficWindowStats{}
+}
 
-	directUp := uint64(0)
-	if r.Up > s.Up+w.Up {
-		directUp = r.Up - s.Up - w.Up
+func subtractCounter(total uint64, values ...uint64) uint64 {
+	for _, v := range values {
+		if v >= total {
+			return 0
+		}
+		total -= v
 	}
-	return map[string]trafficWindowStats{
-		"singbox": {Upload: s.Up, Download: s.Down, Total: s.Up + s.Down},
-		"wg":      {Upload: w.Up, Download: w.Down, Total: w.Up + w.Down},
-		"direct":  {Upload: directUp, Download: r.Down, Total: directUp + r.Down},
-	}
+	return total
 }
 
 func (a *trafficAgg) trafficRecords(mac string) []apiRecord {
@@ -509,12 +561,7 @@ func (a *trafficAgg) trafficRecords(mac string) []apiRecord {
 		if !mac2ips[m] {
 			continue
 		}
-		cats := a.categories(m)
-		var up, down uint64
-		for _, c := range cats {
-			up += c.Upload
-			down += c.Download
-		}
+		up, down := router[m].Up, router[m].Down
 		if up == 0 && down == 0 {
 			continue
 		}
@@ -587,24 +634,13 @@ func (a *trafficAgg) serveSummary(w http.ResponseWriter, r *http.Request) {
 		if json.Unmarshal(body, &data) == nil {
 			cats := a.categories(mac)
 			data["categories"] = cats
-			windows, _ := data["windows"].(map[string]any)
-			if windows == nil {
-				windows = map[string]any{}
-				data["windows"] = windows
-			}
-			today, _ := windows["today"].(map[string]any)
-			if today == nil {
-				today = map[string]any{}
-				windows["today"] = today
-			}
-			var up, down uint64
-			for _, c := range cats {
-				up += c.Upload
-				down += c.Download
-			}
-			today["upload_bytes"] = up
-			today["download_bytes"] = down
-			today["total_bytes"] = up + down
+
+			a.mu.Lock()
+			data["egress_series"] = a.history.series(mac, time.Now())
+			data["egress_started_at"] = a.history.StartedAt
+			data["egress_events_available"] = a.eventsOK
+			a.mu.Unlock()
+
 			if b, err := json.Marshal(data); err == nil {
 				body = b
 			}
@@ -617,6 +653,8 @@ func (a *trafficAgg) serveSummary(w http.ResponseWriter, r *http.Request) {
 
 func (a *trafficAgg) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
+	case "/api/v1/egress":
+		a.serveEgress(w, r)
 	case "/healthz":
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte("ok"))
@@ -665,7 +703,7 @@ func (a *trafficAgg) pollLoop(ctx context.Context) {
 		}
 		a.pollClash()
 		a.pollWG()
-		if now.Sub(lastSave) >= 10*time.Second {
+		if now.Sub(lastSave) >= 30*time.Second {
 			a.save()
 			lastSave = now
 		}
@@ -680,6 +718,7 @@ func (a *trafficAgg) pollLoop(ctx context.Context) {
 func (a *trafficAgg) routerLoop(ctx context.Context) {
 	for {
 		a.pollRouter()
+		a.pollDirect()
 		select {
 		case <-ctx.Done():
 			return
@@ -693,6 +732,9 @@ func (a *trafficAgg) Start(ctx context.Context) {
 	a.load()
 	a.refreshDevices()
 	a.rebuildWGTable()
+	if a.cfg.TrafficEventsURL != "" {
+		go a.eventsLoop(ctx)
+	}
 	go a.pollLoop(ctx)
 	go a.routerLoop(ctx)
 

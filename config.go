@@ -13,6 +13,11 @@ type Policy struct {
 }
 
 type Config struct {
+	TrafficEventsURL          string            `json:"traffic_events_url"`
+	TrafficEventsSecret       string            `json:"traffic_events_secret,omitempty"`
+	TrafficOutboundCategories map[string]string `json:"traffic_outbound_categories"`
+	TrafficDirectURL          string            `json:"traffic_direct_url"`
+
 	Listen        string   `json:"listen"`
 	TableName     string   `json:"table_name"`
 	ChainName     string   `json:"chain_name"`
@@ -87,6 +92,11 @@ func (c *Config) applyDefaults() {
 }
 
 func (c *Config) Validate() error {
+	for _, category := range c.TrafficOutboundCategories {
+		if category != "singbox" && category != "direct" && category != "wg" && category != "campus" && category != "unknown" {
+			return fmt.Errorf("invalid traffic outbound category: %q", category)
+		}
+	}
 	if c.Listen == "" {
 		return fmt.Errorf("listen address is required")
 	}

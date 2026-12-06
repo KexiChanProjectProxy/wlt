@@ -417,3 +417,56 @@ usable neighbor entries using an atomic rename, and restrict reads to the sideca
 The feed adds devices with `default_policy`, preserves existing policies, and
 removes an old MAC's address when the gateway reports reassignment. Discovery is
 passive and does not scan hosts. Fetch failures retain saved devices and policies.
+
+### Daily egress and device presence
+
+The device traffic card and administrator's **Daily egress** tab retain 90 days
+of per-device/network egress categories in `traffic_state_path`. Day boundaries
+use `Asia/Shanghai`. Existing category history cannot be reconstructed from old
+link totals: the UI shows when collection began. `singbox` and `campus` count
+application bytes; router-direct and WG count IP bytes, so they are not billing
+measurements and need not sum to the router's link totals.
+
+For complete short-connection accounting, enable the native API service in the
+KexiChan sing-box fork (tested with 1.14.4.6), bound to loopback with a secret:
+
+```yaml
+services:
+  - type: api
+    tag: wlt-accounting
+    listen: 127.0.0.1
+    listen_port: 9091
+    secret: replace-with-a-random-secret
+```
+
+Configure WLT with `traffic_events_url: "http://127.0.0.1:9091"` and the matching
+`traffic_events_secret`. `traffic_outbound_categories` maps custom outbound tags
+(such as a direct campus tunnel) to `campus`, `singbox`, `direct`, `wg` or
+`unknown`; otherwise known native outbound types are classified automatically.
+The native event stream includes completed connections and cumulative totals,
+allowing short transfers and reconnect replay to be accounted without treating
+sing-box's own direct connections as proxy traffic. Unavailable sources are
+shown explicitly; saved history remains accessible independently of the router.
+
+On a sidecar router deployment, `examples/router/direct-account.sh` provides
+counter-only IPv4/IPv6 FORWARD chains for traffic which bypasses sing-box. It
+reads the already synchronized WLT devices JSON and atomically writes
+`/tmp/wlt-direct.json`. Retired counter generations remain readable for two days
+to preserve final deltas when devices change. It never changes ACCEPT/DROP,
+packet marks, or routing. Run it from the persistent policy bootstrap and the
+existing periodic synchronizer, and expose the JSON **only to the sidecar**.
+Set `traffic_direct_url` to that restricted LAN endpoint.
+
+`examples/router/discovery.sh` publishes timestamped passive ARP/NDP/DHCP
+observations for `discovery_router_url`. Both scripts optionally read
+`/data/pbr/wlt-account.env`; configure `WLT_LAN_INTERFACE`, `WLT_SIDECAR_MAC`,
+`WLT_SIDECAR_IPV4`, `WLT_SIDECAR_IPV6`, `WLT_ROUTER_IP`, `WLT_ROUTER_IPV6` and
+`WLT_LAN_IPV4_PREFIX` for the network. Place scripts/configuration under a
+persistent filesystem on firmware whose `/etc` and `/tmp` reset on boot.
+
+Presence is `online` when recent traffic or a fresh reachable-neighbor record
+exists; explicit failed-neighbor evidence can show `offline`. Stale observations,
+leases without liveness evidence, and failed/stale feeds show `unknown`. No port
+scans or ARP probes are performed. The public `/api/egress` endpoint is limited
+to the requesting device; `/api/admin/egress` requires the existing admin secret
+and supports a selected device (`ip=`) or a network summary (no selector).

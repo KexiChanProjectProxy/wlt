@@ -76,6 +76,9 @@ func (s *Server) discoverOnce() {
 				continue
 			}
 			mac := strings.ToLower(n.HardwareAddr.String())
+			if n.State == netlink.NUD_REACHABLE {
+				s.presence.observeNeighbor(mac, "reachable", time.Now())
+			}
 			if localMACs[mac] || localIPs[n.IP.String()] {
 				continue
 			}

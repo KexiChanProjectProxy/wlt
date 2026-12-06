@@ -16,6 +16,7 @@ import (
 )
 
 type Server struct {
+	presence          *presenceTracker
 	cfg               *Config
 	state             *State
 	nft               devicePolicySetter
@@ -39,9 +40,10 @@ var (
 
 func NewServer(cfg *Config, state *State, nft devicePolicySetter) *Server {
 	s := &Server{
-		cfg:   cfg,
-		state: state,
-		nft:   nft,
+		cfg:      cfg,
+		presence: newPresenceTracker(),
+		state:    state,
+		nft:      nft,
 		trafficHTTPClient: &http.Client{
 			// The router's SQLite/API can take several seconds for a cold
 			// per-device query.  Policy sync uses traffic=0 and never waits.
@@ -52,12 +54,14 @@ func NewServer(cfg *Config, state *State, nft devicePolicySetter) *Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", s.handleIndex)
 	mux.HandleFunc("/api/device", s.handleDevice)
+	mux.HandleFunc("/api/egress", s.handleEgress)
 	mux.HandleFunc("/api/features", s.handleFeatures)
 	mux.HandleFunc("/api/policies", s.handlePolicies)
 	mux.HandleFunc("/api/policy", s.handleSetPolicy)
 	mux.HandleFunc("/api/traffic", s.handleTraffic)
 	mux.HandleFunc("/api/live", s.handleLive)
 	if cfg.AdminPSK != "" {
+		mux.Handle("/api/admin/egress", s.adminOnly(http.HandlerFunc(s.handleAdminEgress)))
 		mux.Handle("/api/admin/device", s.adminOnly(http.HandlerFunc(s.handleAdminDevice)))
 		mux.Handle("/api/admin/policy", s.adminOnly(http.HandlerFunc(s.handleAdminSetPolicy)))
 		mux.Handle("/api/admin/traffic", s.adminOnly(http.HandlerFunc(s.handleAdminTraffic)))

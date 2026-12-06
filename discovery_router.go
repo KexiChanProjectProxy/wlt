@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -20,11 +21,11 @@ func parseRouterNeighbors(r io.Reader) (map[string]map[string]bool, error) {
 	rows := 0
 	for scan.Scan() {
 		fields := strings.Fields(scan.Text())
-		if len(fields) == 0 {
+		if len(fields) == 0 || strings.HasPrefix(fields[0], "#") {
 			continue
 		}
 		rows++
-		if len(fields) != 2 || rows > 4096 {
+		if (len(fields) != 2 && len(fields) != 3) || rows > 4096 {
 			return nil, fmt.Errorf("invalid router neighbor row")
 		}
 		mac, err := net.ParseMAC(fields[0])
@@ -62,7 +63,50 @@ func (s *Server) routerNeighbors() (map[string]map[string]bool, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("router discovery HTTP %d", resp.StatusCode)
 	}
-	return parseRouterNeighbors(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, err
+	}
+	found, err := parseRouterNeighbors(strings.NewReader(string(body)))
+	if err != nil {
+		return nil, err
+	}
+	scan := bufio.NewScanner(strings.NewReader(string(body)))
+	observed := time.Time{}
+	states := map[string][]string{}
+	for scan.Scan() {
+		f := strings.Fields(scan.Text())
+		if len(f) == 3 && f[0] == "#" && f[1] == "timestamp" {
+			stamp, e := strconv.ParseInt(f[2], 10, 64)
+			if e != nil {
+				return nil, e
+			}
+			observed = time.Unix(stamp, 0)
+			continue
+		}
+		if len(f) == 3 && f[0] != "#" {
+			states[strings.ToLower(f[0])] = append(states[strings.ToLower(f[0])], f[2])
+		}
+	}
+	if !observed.IsZero() {
+		if time.Since(observed) > 90*time.Second || time.Until(observed) > time.Minute {
+			return nil, fmt.Errorf("stale gateway discovery snapshot")
+		}
+		for mac, values := range states {
+			state := "failed"
+			for _, v := range values {
+				if v == "reachable" {
+					state = "reachable"
+					break
+				}
+				if v != "failed" {
+					state = "unknown"
+				}
+			}
+			s.presence.observeNeighbor(mac, state, observed)
+		}
+	}
+	return found, nil
 }
 
 // DHCP reassignment must not leave the same address attached to an old MAC;
